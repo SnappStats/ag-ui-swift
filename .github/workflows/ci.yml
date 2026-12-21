@@ -7,38 +7,68 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+# A newer push to the same PR cancels the older run; main runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  # Build and test on macOS
+  # One test run: it builds every target (each library is a test dependency),
+  # gates on the tests, and reports coverage from the same run.
   test-macos:
     name: Test macOS
     runs-on: macos-latest
-    
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      
-      - name: Resolve Dependencies
-        run: swift package resolve
-      
-      - name: Build Package
-        run: swift build
-      
-      - name: Run Tests
-        run: swift test
-      
-      - name: Build for iOS
+
+      - name: Toolchain cache key
+        id: toolchain
+        run: echo "swift=$(swift --version 2>&1 | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM .build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .build
+          key: spm-${{ runner.os }}-${{ steps.toolchain.outputs.swift }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            spm-${{ runner.os }}-${{ steps.toolchain.outputs.swift }}-
+
+      - name: Run Tests with Coverage
+        run: swift test --enable-code-coverage
+
+      - name: Coverage report
+        run: |
+          BIN_DIR=$(swift build --show-bin-path)
+          XCTEST=$(find "$BIN_DIR" -maxdepth 1 -name '*.xctest' | head -1)
+          EXE="$XCTEST/Contents/MacOS/$(basename "$XCTEST" .xctest)"
+          REPORT=$(xcrun llvm-cov report "$EXE" \
+            -instr-profile "$BIN_DIR/codecov/default.profdata" \
+            -ignore-filename-regex '(\.build|Tests)/')
+          echo "$REPORT"
+          {
+            echo '### Code coverage'
+            echo '```'
+            echo "$REPORT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # swift test only builds for macOS. This job proves the package compiles for iOS.
+  build-ios:
+    name: Build iOS
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Build for iOS Simulator
         run: |
           xcodebuild build \
             -scheme AGUISwift-Package \
-            -destination 'platform=iOS Simulator,name=iPhone 15' \
-            -quiet || true
-      
-      - name: Build for macOS
-        run: |
-          xcodebuild build \
-            -scheme AGUISwift-Package \
-            -destination 'platform=macOS' \
-            -quiet || true
+            -destination 'generic/platform=iOS Simulator' \
+            -quiet
 
   # Lint and format check
   lint:
@@ -59,35 +89,3 @@ jobs:
         run: |
           swift package dump-package > /dev/null
           echo "✓ Package structure is valid"
-
-  # Build all targets individually
-  build-targets:
-    name: Build All Targets
-    runs-on: macos-latest
-    
-    strategy:
-      matrix:
-        target: [AGUICore, AGUIClient, AGUITools, AGUIAgentSDK]
-    
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      
-      - name: Build ${{ matrix.target }}
-        run: swift build --target ${{ matrix.target }}
-
-  # Test coverage (runs on macOS only)
-  coverage:
-    name: Test Coverage
-    runs-on: macos-latest
-    
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      
-      - name: Resolve Dependencies
-        run: swift package resolve
-      
-      - name: Run Tests with Coverage
-        run: swift test --enable-code-coverage
-

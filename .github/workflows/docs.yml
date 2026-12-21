@@ -6,9 +6,17 @@ on:
 
     branches: [ main ]
 
+  # PRs build the docs only when something that feeds DocC changed.
+  # main always builds and deploys.
   pull_request:
 
     branches: [ main ]
+
+    paths:
+      - 'Sources/**'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - '.github/workflows/docs.yml'
 
   workflow_dispatch:
 
@@ -20,11 +28,13 @@ permissions:
 
   id-token: write
 
+# PR doc builds get their own group (a newer push cancels the older run) so they
+# never queue behind each other or behind a main deploy; main deploys never cancel.
 concurrency:
 
-  group: "pages"
+  group: ${{ github.event_name == 'pull_request' && format('docs-{0}', github.ref) || 'pages' }}
 
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
 
